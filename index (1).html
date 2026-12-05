@@ -1,0 +1,134 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Canlı Zar</title>
+<style>
+:root{--felt:#12313a;--ink:#0b1c21;--ivory:#f3ead7;--red:#e5484d;--gold:#f2b84b}
+*{box-sizing:border-box}
+body{margin:0;background:var(--ink);color:var(--ivory);font:16px/1.4 Georgia,serif}
+main{max-width:480px;margin:0 auto;padding:14px}
+h1{font-size:30px;margin:8px 0 14px}
+input,button{font:inherit;border-radius:10px;border:2px solid var(--ivory);padding:12px;width:100%;margin-bottom:10px}
+input{background:var(--felt);color:var(--ivory)}
+button{background:var(--gold);color:var(--ink);border-color:var(--gold);font-weight:bold}
+button:disabled{opacity:.35}
+#err{color:var(--red);min-height:22px}
+#game{display:none}
+.wheelbox{position:relative;width:260px;height:260px;margin:6px auto 10px}
+#wheel{width:260px;height:260px;border-radius:50%;border:4px solid var(--ivory)}
+.ptr{position:absolute;top:-10px;left:50%;margin-left:-12px;border:12px solid transparent;border-top:22px solid var(--red)}
+#status{text-align:center;min-height:52px;font-size:18px}
+#dice{font-size:44px;font-weight:bold;color:var(--gold)}
+.pl{display:flex;justify-content:space-between;padding:8px 12px;margin-bottom:6px;background:var(--felt);border-radius:10px}
+.pl.out{opacity:.35;text-decoration:line-through}.pl.now{outline:2px solid var(--gold)}
+#chat{height:150px;overflow-y:auto;background:var(--felt);border-radius:10px;padding:8px;margin:12px 0 8px}
+#chat p{margin:0 0 4px;word-wrap:break-word}#chat .sys{opacity:.6;font-style:italic}
+.row{display:flex;gap:8px}.row button{width:90px}
+</style>
+</head>
+<body>
+<main>
+<h1>Canlı Zar</h1>
+<div id="join">
+  <input id="name" placeholder="Adın" maxlength="14">
+  <input id="room" placeholder="Oda kodu (arkadaşlarınla aynı)" maxlength="12">
+  <button onclick="go()">Odaya gir</button>
+  <div id="err"></div>
+</div>
+<div id="game">
+  <div class="wheelbox"><div class="ptr"></div><canvas id="wheel" width="520" height="520"></canvas></div>
+  <div id="status"></div>
+  <button id="startBtn" onclick="send({t:'start'})">Oyunu başlat</button>
+  <button id="rollBtn" onclick="send({t:'roll'})">Zar at</button>
+  <div id="list"></div>
+  <div id="chat"></div>
+  <div class="row"><input id="msg" placeholder="Mesaj yaz" maxlength="200"><button onclick="say()">Gönder</button></div>
+</div>
+</main>
+<script>
+const $ = i => document.getElementById(i);
+let ws, me = 0, S = null, rot = 0, lastSpin = 0, spinning = false, tmr;
+
+function go() {
+  ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host);
+  ws.onopen = () => send({ t: 'join', room: $('room').value, name: $('name').value });
+  ws.onclose = () => { $('err').textContent = 'Bağlantı koptu. Sayfayı yenile.'; $('join').style.display = 'block'; $('game').style.display = 'none'; };
+  ws.onmessage = e => {
+    const m = JSON.parse(e.data);
+    if (m.t === 'err') $('err').textContent = m.m;
+    if (m.t === 'me') { me = m.id; $('join').style.display = 'none'; $('game').style.display = 'block'; }
+    if (m.t === 'chat') log(m);
+    if (m.t === 'state') onState(m);
+  };
+}
+const send = o => ws && ws.readyState === 1 && ws.send(JSON.stringify(o));
+function say() { const v = $('msg').value.trim(); if (v) send({ t: 'chat', text: v }); $('msg').value = ''; }
+$('msg').addEventListener('keydown', e => { if (e.key === 'Enter') say(); });
+function log(m) {
+  const p = document.createElement('p');
+  if (m.name) { const b = document.createElement('b'); b.textContent = m.name + ': '; p.append(b, m.text); }
+  else { p.className = 'sys'; p.textContent = m.text; }
+  $('chat').append(p); $('chat').scrollTop = 1e9;
+}
+const wheelList = s => (s.phase === 'lobby' || s.phase === 'over') ? s.players : s.players.filter(p => p.lives > 0);
+
+function draw(list) {
+  const c = $('wheel').getContext('2d'), n = list.length || 1, R = 260, cols = ['#e5484d', '#f2b84b', '#2f8f83', '#5b6fd6', '#c2569b', '#7a9a2e', '#d9772b', '#3c9ad1'];
+  c.clearRect(0, 0, 520, 520);
+  for (let i = 0; i < n; i++) {
+    const a0 = -Math.PI / 2 + i * 2 * Math.PI / n, a1 = a0 + 2 * Math.PI / n;
+    c.beginPath(); c.moveTo(R, R); c.arc(R, R, R - 4, a0, a1); c.fillStyle = cols[i % 8]; c.fill();
+    c.save(); c.translate(R, R); c.rotate((a0 + a1) / 2); c.fillStyle = '#0b1c21'; c.font = 'bold 30px Georgia'; c.textAlign = 'right';
+    c.fillText(list[i] ? list[i].name.slice(0, 10) : '', R - 24, 10); c.restore();
+  }
+}
+
+function onState(s) {
+  const prevSpin = lastSpin; S = s;
+  if (s.phase === 'roll' && s.spin !== prevSpin) {
+    lastSpin = s.spin; spinning = true;
+    const list = wheelList(s), n = list.length, i = list.findIndex(p => p.id === s.picked);
+    $('wheel').style.transition = 'none'; draw(list);
+    const target = 360 * (Math.floor(rot / 360) + 5) - (i + .5) * 360 / n;
+    rot = target > rot ? target : target + 360;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      $('wheel').style.transition = 'transform 4s cubic-bezier(.15,.7,.2,1)';
+      $('wheel').style.transform = 'rotate(' + rot + 'deg)';
+    }));
+    clearTimeout(tmr); tmr = setTimeout(() => { spinning = false; render(); }, 4300);
+  } else if (s.phase === 'lobby' || s.phase === 'over') {
+    spinning = false; lastSpin = s.spin; rot = 0;
+    $('wheel').style.transition = 'none'; $('wheel').style.transform = 'rotate(0deg)'; draw(s.players);
+  }
+  render();
+}
+
+function render() {
+  const s = S; if (!s) return;
+  const pk = s.players.find(p => p.id === s.picked);
+  $('list').innerHTML = '';
+  s.players.forEach(p => {
+    const d = document.createElement('div');
+    d.className = 'pl' + (p.lives <= 0 ? ' out' : '') + (!spinning && p.id === s.picked && s.phase === 'roll' ? ' now' : '');
+    const a = document.createElement('span'), b = document.createElement('span');
+    a.textContent = p.name + (p.id === me ? ' (sen)' : ''); b.textContent = '\u2764 ' + p.lives;
+    d.append(a, b); $('list').append(d);
+  });
+  let t = '';
+  if (s.phase === 'lobby') t = s.players.length < 2 ? 'Arkadaşların aynı oda koduyla girsin. En az 2 kişi gerekli.' : 'Hazırsanız başlatın.';
+  else if (s.phase === 'over') t = 'Kazanan: ' + s.winner + '!';
+  else if (spinning) t = 'Çark dönüyor...';
+  else if (s.phase === 'roll') t = pk ? (pk.id === me ? 'Sıra sende, zar at!' : pk.name + ' zar atacak.') : '';
+  else if (s.phase === 'wait' && s.roll) t = s.roll.name + ' zar attı: ' + s.roll.v + ' can gitti.';
+  $('status').textContent = t;
+  $('startBtn').style.display = (s.host === me && (s.phase === 'lobby' || s.phase === 'over')) ? 'block' : 'none';
+  $('startBtn').disabled = s.players.length < 2;
+  $('startBtn').textContent = s.phase === 'over' ? 'Tekrar oyna' : 'Oyunu başlat';
+  $('rollBtn').style.display = (s.phase === 'roll' || s.phase === 'wait') ? 'block' : 'none';
+  $('rollBtn').disabled = !(s.phase === 'roll' && !spinning && s.picked === me);
+}
+</script>
+</body>
+</html>
