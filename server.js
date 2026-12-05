@@ -7,6 +7,7 @@ const server = http.createServer((req, res) => {
 });
 const wss = new WebSocketServer({ server });
 const rooms = {};
+const COLS = ['#e5484d','#f2b84b','#2f8f83','#5b6fd6','#c2569b','#7a9a2e','#d9772b','#3c9ad1'];
 let uid = 0;
 
 const send = (ws, m) => ws.readyState === 1 && ws.send(JSON.stringify(m));
@@ -15,7 +16,7 @@ const alive = r => r.players.filter(p => p.lives > 0);
 const state = r => ({
   t: 'state', phase: r.phase, host: r.players[0] && r.players[0].id, picked: r.picked,
   spin: r.spin, roll: r.roll, winner: r.winner,
-  players: r.players.map(p => ({ id: p.id, name: p.name, lives: p.lives }))
+  players: r.players.map(p => ({ id: p.id, name: p.name, emoji: p.emoji, color: p.color, lives: p.lives }))
 });
 
 function spin(r) {
@@ -36,7 +37,8 @@ wss.on('connection', ws => {
       r = rooms[code] = rooms[code] || { code, players: [], phase: 'lobby', picked: null, spin: 0, roll: null, winner: null };
       if (r.phase !== 'lobby' && r.phase !== 'over') { r = null; return send(ws, { t: 'err', m: 'Oyun başladı, bitmesini bekle.' }); }
       if (r.players.length >= 8) { r = null; return send(ws, { t: 'err', m: 'Oda dolu (en fazla 8 kişi).' }); }
-      me = { id: ++uid, name, lives: 10, ws };
+      const emoji = String(m.emoji || '🙂').slice(0, 4);
+      me = { id: ++uid, name, emoji, color: COLS[uid % 8], lives: 10, ws };
       r.players.push(me);
       send(ws, { t: 'me', id: me.id, room: code });
       bc(r, state(r));
