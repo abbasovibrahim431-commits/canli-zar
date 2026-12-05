@@ -35,6 +35,18 @@ button:disabled{opacity:.35}
 #chat{height:150px;overflow-y:auto;background:var(--felt);border-radius:10px;padding:8px;margin:12px 0 8px}
 #chat p{margin:0 0 4px;word-wrap:break-word}#chat .sys{opacity:.6;font-style:italic}
 .row{display:flex;gap:8px}.row button{width:90px}
+#dice{display:none;position:fixed;left:50%;top:38%;width:110px;height:110px;margin:-55px 0 0 -55px;background:var(--ivory);color:var(--ink);border-radius:20px;font:bold 64px Georgia;align-items:center;justify-content:center;z-index:8;pointer-events:none;box-shadow:0 8px 30px #000}
+#dice.shake{animation:shk .18s infinite}
+@keyframes shk{0%{transform:rotate(-14deg) translateY(-6px)}50%{transform:rotate(14deg) translateY(6px)}100%{transform:rotate(-14deg) translateY(-6px)}}
+.bd.tg{outline:3px dashed var(--red);outline-offset:3px;animation:pl .8s infinite}
+@keyframes pl{50%{transform:scale(1.12)}}
+.bd.boom{animation:bm .5s .7s 3}
+@keyframes bm{25%{transform:translate(-6px,3px)}75%{transform:translate(6px,-3px)}}
+.bd em{position:absolute;left:-6px;top:-8px;font-size:44px;line-height:1;opacity:0;pointer-events:none;font-style:normal}
+.bd .b1{animation:b1 .8s forwards}.bd .b2{animation:b2 1.4s .7s forwards}
+@keyframes b1{0%{opacity:1;transform:translateY(-40px) scale(.6)}60%{opacity:1;transform:translateY(0) scale(1)}100%{opacity:0}}
+@keyframes b2{0%{opacity:1;transform:scale(.3)}40%{opacity:1;transform:scale(2.2)}100%{opacity:0;transform:scale(2.8)}}
+#modeBtn{display:none;background:var(--felt);color:var(--ivory);border-color:var(--ivory)}
 </style>
 </head>
 <body>
@@ -51,16 +63,18 @@ button:disabled{opacity:.35}
   <button id="snd" onclick="mute=!mute;this.textContent=mute?'🔇':'🔊'">🔊</button>
   <div class="ring"><div id="badges"></div><div class="wheelbox"><div class="ptr"></div><canvas id="wheel" width="520" height="520"></canvas></div></div>
   <div id="status"></div>
+  <button id="modeBtn" onclick="send({t:'mode',mode:S.mode==='bomb'?'classic':'bomb'})"></button>
   <button id="startBtn" onclick="send({t:'start'})">Oyunu başlat</button>
   <button id="rollBtn" onclick="send({t:'roll'})">Zar at</button>
   <div id="chat"></div>
   <div class="row"><input id="msg" placeholder="Mesaj yaz" maxlength="200"><button onclick="say()">Gönder</button></div>
 </div>
+<div id="dice"></div>
 <div id="card" onclick="this.style.display='none'"><div id="cardin"></div></div>
 </main>
 <script>
 const $ = i => document.getElementById(i);
-let ws, me = 0, S = null, rot = 0, lastSpin = 0, spinning = false, tmr, mute = false, EMO = '😎', AC;
+let ws, me = 0, S = null, rot = 0, lastSpin = 0, spinning = false, tmr, mute = false, EMO = '😎', AC, lastRoll = null, lastHit = 0, diceBusy = false, boomId = null;
 
 ['😎','🤠','👻','🦊','🐸','🐼','🔥','👑'].forEach(e => {
   const s = document.createElement('span'); s.textContent = e; if (e === EMO) s.className = 'on';
@@ -78,6 +92,16 @@ function ticks() { let t = 0, g = .05; while (t < 4) { beep(900, .03, 'square', 
 function diceSnd() { for (let i = 0; i < 8; i++) beep(200 + Math.random() * 300, .05, 'sawtooth', .06, i * .06); }
 function hit() { beep(150, .3, 'sawtooth', .1); beep(90, .4, 'sawtooth', .1, .15); }
 function win() { [523, 659, 784, 1046].forEach((f, i) => beep(f, .25, 'triangle', .1, i * .13)); }
+
+function rollAnim(v, mode) {
+  diceBusy = true; const d = $('dice'); d.style.display = 'flex'; d.className = 'shake'; diceSnd(); let k = 0;
+  const iv = setInterval(() => {
+    d.textContent = 1 + Math.floor(Math.random() * 6);
+    if (++k > 12) { clearInterval(iv); d.className = ''; d.textContent = v; if (mode !== 'bomb') hit();
+      setTimeout(() => { d.style.display = 'none'; diceBusy = false; render(); }, 900); }
+  }, 90);
+}
+function boomSnd() { beep(900, .1, 'square', .05, 0); beep(700, .15, 'square', .05, .25); beep(60, .6, 'sawtooth', .2, .7); beep(120, .4, 'square', .12, .7); }
 
 function go() {
   AC = AC || new (window.AudioContext || window.webkitAudioContext)(); AC.resume();
@@ -131,7 +155,9 @@ function onState(s) {
     spinning = false; lastSpin = s.spin; rot = 0;
     $('wheel').style.transition = 'none'; $('wheel').style.transform = 'rotate(0deg)'; draw(s.players);
   }
-  if (s.phase === 'wait' && pp !== 'wait') { diceSnd(); setTimeout(hit, 500); }
+  if (lastRoll === null) { lastRoll = s.rollN; lastHit = s.hit ? s.hit.n : 0; }
+  if (s.rollN !== lastRoll) { lastRoll = s.rollN; rollAnim(s.roll.v, s.mode); }
+  if (s.hit && s.hit.n !== lastHit) { lastHit = s.hit.n; boomId = s.hit.id; boomSnd(); setTimeout(() => { boomId = null; render(); }, 2200); }
   if (s.phase === 'over' && pp !== 'over') win();
   render();
 }
@@ -150,24 +176,31 @@ function render() {
   $('badges').innerHTML = '';
   s.players.forEach((p, i) => {
     const a = 2 * Math.PI * i / n, d = document.createElement('div');
-    d.className = 'bd' + (p.lives <= 0 ? ' out' : '') + (!spinning && s.phase === 'roll' && p.id === s.picked ? ' now' : '');
+    d.className = 'bd' + (p.lives <= 0 ? ' out' : '') + (!spinning && s.phase === 'roll' && p.id === s.picked ? ' now' : '') + (s.phase === 'target' && s.picked === me && p.id !== me && p.lives > 0 && !diceBusy ? ' tg' : '') + (p.id === boomId ? ' boom' : '');
     d.style.left = (170 + 142 * Math.sin(a) - 26) + 'px'; d.style.top = (170 - 142 * Math.cos(a) - 26) + 'px';
     d.style.borderColor = p.color; d.textContent = p.emoji;
     const c = document.createElement('i'), sm = document.createElement('small');
     c.textContent = p.lives; sm.textContent = p.name.slice(0, 9); d.append(c, sm);
-    d.onclick = () => show(p); $('badges').append(d);
+    if (p.id === boomId) d.insertAdjacentHTML('beforeend', '<em class="b1">💣</em><em class="b2">💥</em>');
+    d.onclick = () => { if (s.phase === 'target' && s.picked === me && p.id !== me && p.lives > 0 && !diceBusy) send({ t: 'hit', id: p.id }); else show(p); };
+    $('badges').append(d);
   });
   let t = '';
   if (s.phase === 'lobby') t = n < 2 ? 'Arkadaşların aynı oda koduyla girsin. En az 2 kişi gerekli.' : 'Hazırsanız başlatın. Bir oyuncuya dokunup canına bakabilirsiniz.';
   else if (s.phase === 'over') t = 'Kazanan: ' + s.winner + '!';
   else if (spinning) t = 'Çark dönüyor...';
   else if (s.phase === 'roll') t = pk ? (pk.id === me ? 'Sıra sende, zar at!' : pk.name + ' zar atacak.') : '';
-  else if (s.phase === 'wait' && s.roll) t = s.roll.name + ' zar attı: ' + s.roll.v + ' can gitti.';
+  else if (diceBusy) t = 'Zar atılıyor...';
+  else if (s.phase === 'target' && s.roll) t = s.picked === me ? 'Zar: ' + s.roll.v + '! Canı kimden gitsin? Bir oyuncuya dokun.' : s.roll.name + ' zar attı: ' + s.roll.v + '. Kurbanını seçiyor...';
+  else if (s.phase === 'wait' && s.roll) t = s.roll.target ? s.roll.name + ' → ' + s.roll.target + ': ' + s.roll.v + ' can gitti 💥' : s.roll.name + ' zar attı: ' + s.roll.v + ' can gitti.';
+  if (s.phase === 'lobby') t += ' Mod: ' + (s.mode === 'bomb' ? 'Bomba 💣' : 'Klasik') + '.';
   $('status').textContent = t;
   $('startBtn').style.display = (s.host === me && (s.phase === 'lobby' || s.phase === 'over')) ? 'block' : 'none';
   $('startBtn').disabled = n < 2;
   $('startBtn').textContent = s.phase === 'over' ? 'Tekrar oyna' : 'Oyunu başlat';
-  $('rollBtn').style.display = (s.phase === 'roll' || s.phase === 'wait') ? 'block' : 'none';
+  $('rollBtn').style.display = (s.phase === 'roll' || s.phase === 'target' || s.phase === 'wait') ? 'block' : 'none';
+  $('modeBtn').style.display = (s.host === me && (s.phase === 'lobby' || s.phase === 'over')) ? 'block' : 'none';
+  $('modeBtn').textContent = 'Mod: ' + (s.mode === 'bomb' ? 'Bomba 💣' : 'Klasik') + ' (değiştir)';
   $('rollBtn').disabled = !(s.phase === 'roll' && !spinning && s.picked === me);
 }
 </script>

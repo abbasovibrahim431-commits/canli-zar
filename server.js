@@ -15,7 +15,7 @@ const bc = (r, m) => r.players.forEach(p => send(p.ws, m));
 const alive = r => r.players.filter(p => p.lives > 0);
 const state = r => ({
   t: 'state', phase: r.phase, host: r.players[0] && r.players[0].id, picked: r.picked,
-  spin: r.spin, roll: r.roll, winner: r.winner,
+  spin: r.spin, roll: r.roll, winner: r.winner, mode: r.mode, hit: r.hit, rollN: r.rollN,
   players: r.players.map(p => ({ id: p.id, name: p.name, emoji: p.emoji, color: p.color, lives: p.lives }))
 });
 
@@ -34,7 +34,7 @@ wss.on('connection', ws => {
       const code = String(m.room || '').trim().toUpperCase().slice(0, 12);
       const name = String(m.name || '').trim().slice(0, 14);
       if (!code || !name) return send(ws, { t: 'err', m: 'İsim ve oda kodu yaz.' });
-      r = rooms[code] = rooms[code] || { code, players: [], phase: 'lobby', picked: null, spin: 0, roll: null, winner: null };
+      r = rooms[code] = rooms[code] || { code, players: [], phase: 'lobby', picked: null, spin: 0, roll: null, winner: null, mode: 'classic', hit: null, rollN: 0 };
       if (r.phase !== 'lobby' && r.phase !== 'over') { r = null; return send(ws, { t: 'err', m: 'Oyun başladı, bitmesini bekle.' }); }
       if (r.players.length >= 8) { r = null; return send(ws, { t: 'err', m: 'Oda dolu (en fazla 8 kişi).' }); }
       const emoji = String(m.emoji || '🙂').slice(0, 4);
@@ -53,11 +53,23 @@ wss.on('connection', ws => {
       spin(r);
     } else if (m.t === 'roll' && r.phase === 'roll' && r.picked === me.id) {
       const v = 1 + Math.floor(Math.random() * 6);
-      me.lives = Math.max(0, me.lives - v);
+      r.rollN++; r.hit = null;
       r.roll = { name: me.name, v };
+      if (r.mode === 'bomb') { r.phase = 'target'; bc(r, state(r)); return; }
+      me.lives = Math.max(0, me.lives - v);
       r.phase = 'wait';
       bc(r, state(r));
       setTimeout(() => { if (rooms[r.code] === r && r.phase === 'wait') spin(r); }, 3500);
+    } else if (m.t === 'hit' && r.phase === 'target' && r.picked === me.id) {
+      const t = r.players.find(p => p.id === m.id);
+      if (!t || t === me || t.lives <= 0) return;
+      t.lives = Math.max(0, t.lives - r.roll.v);
+      r.roll.target = t.name; r.hit = { id: t.id, n: r.rollN };
+      r.phase = 'wait';
+      bc(r, state(r));
+      setTimeout(() => { if (rooms[r.code] === r && r.phase === 'wait') spin(r); }, 3500);
+    } else if (m.t === 'mode' && r.players[0] === me && (r.phase === 'lobby' || r.phase === 'over') && (m.mode === 'classic' || m.mode === 'bomb')) {
+      r.mode = m.mode; bc(r, state(r));
     }
   });
   ws.on('close', () => {
@@ -65,7 +77,7 @@ wss.on('connection', ws => {
     r.players = r.players.filter(p => p !== me);
     if (!r.players.length) { delete rooms[r.code]; return; }
     bc(r, { t: 'chat', name: '', text: me.name + ' çıktı.' });
-    if (r.phase === 'roll' && r.picked === me.id) spin(r);
+    if ((r.phase === 'roll' || r.phase === 'target') && r.picked === me.id) spin(r);
     else if (r.phase === 'lobby' || r.phase === 'over') bc(r, state(r));
     else { if (alive(r).length < 2 && r.phase === 'roll') spin(r); else bc(r, state(r)); }
   });
